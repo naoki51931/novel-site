@@ -20,7 +20,7 @@
 <Button android:id="@+id/chatAugmentSubs" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="サブキャラ設定を一括自動取得"/>
 <com.novelsite.mobile.PersistedModelSpinner android:id="@+id/chatModel" android:layout_width="match_parent" android:layout_height="wrap_content"/>
 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
-<CheckBox android:id="@+id/chatAdult" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="成人向け指定禁止" android:checked="true"/>
+<CheckBox android:id="@+id/chatAdult" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="成人向け会話を許可" android:checked="false"/>
 <Spinner android:id="@+id/chatStyle" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"/>
 </LinearLayout>
 <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="返答の長さ" android:textStyle="bold" android:paddingTop="6dp"/>
