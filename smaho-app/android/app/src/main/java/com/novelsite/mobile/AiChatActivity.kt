@@ -39,6 +39,18 @@ class AiChatActivity : AppCompatActivity() {
     private lateinit var animeTitle: EditText
     private lateinit var model: Spinner
     private lateinit var adult: CheckBox
+    private var chatBusy = false
+    private var activeChatCall: Call? = null
+    private val retryHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private fun setChatBusy(busy: Boolean) {
+        chatBusy = busy
+        for (id in listOf(R.id.chatSay, R.id.chatDo, R.id.chatAuto, R.id.chatClear)) findViewById<Button>(id).isEnabled = !busy
+    }
+    override fun onDestroy() {
+        retryHandler.removeCallbacksAndMessages(null)
+        activeChatCall?.cancel()
+        super.onDestroy()
+    }
     private var updatingAdult = false
     private fun ageConfirmed() = prefs.getBoolean("chat_age_confirmed_18", false)
     private fun setAdultChecked(value: Boolean) {
@@ -92,6 +104,20 @@ class AiChatActivity : AppCompatActivity() {
         length.adapter=ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, listOf("短文","普通","長文")); length.setSelection(prefs.getInt("length",1).coerceIn(0,2))
         template.adapter=ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, listOf("標準","クール","元気・明るい","優しい・穏やか","ツンデレ","無口・寡黙","お姉さん・お兄さん","自由記述テンプレート")); template.setSelection(prefs.getInt("template",0).coerceIn(0,7))
         refreshSavedCharacters()
+        val retryButton = Button(this).apply {
+            fun refreshLabel() { text = "空応答の再試行回数: ${prefs.getInt(\"chat_empty_retries\",20)}回" }
+            refreshLabel()
+            setOnClickListener {
+                val field = EditText(this@AiChatActivity).apply { inputType = android.text.InputType.TYPE_CLASS_NUMBER; setText(prefs.getInt("chat_empty_retries",20).toString()) }
+                android.app.AlertDialog.Builder(this@AiChatActivity).setTitle("空応答の再試行回数（0〜100）").setView(field).setNegativeButton("キャンセル",null).setPositiveButton("保存") { _, _ ->
+                    val n = field.text.toString().toIntOrNull()
+                    if (n == null || n !in 0..100) Toast.makeText(this@AiChatActivity,"0〜100を入力してください",Toast.LENGTH_SHORT).show()
+                    else { prefs.edit().putInt("chat_empty_retries",n).apply(); refreshLabel() }
+                }.show()
+            }
+        }
+        val lengthParent = length.parent as android.view.ViewGroup
+        lengthParent.addView(retryButton, lengthParent.indexOfChild(length)+1)
         val cached=runCatching{JSONArray(secure.getString("model_cache","[]"))}.getOrNull(); val ms=mutableListOf("openrouter/auto")
         if(cached!=null) for(i in 0 until cached.length()){ val x=if(cached.opt(i) is JSONObject) cached.optJSONObject(i)?.optString("id").orEmpty() else cached.optString(i); if(x.isNotBlank()&&!ms.contains(x)) ms.add(x) }
         model.adapter=ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, ms)
@@ -135,5 +161,48 @@ class AiChatActivity : AppCompatActivity() {
     private fun lengthPrompt():String=when(length.selectedItemPosition){0->"返答は短文。原則1〜3文。";2->"返答は長文。情景、表情、仕草、心理、会話の流れを丁寧に描写し、原則600〜1500文字程度。";else->"返答は普通の長さ。原則200〜600文字程度。"}
     private fun maxTokens():Int=when(length.selectedItemPosition){0->350;2->2200;else->1000}
     private fun system():String{val st=style.selectedItemPosition;return "ロールプレイ会話をする。${castPrompt()} ${lengthPrompt()} 説明役ではなく登場人物本人として自然な日本語で返答する。"+(if(st==1)"日常的で自然な口語を使う。" else if(st==2)"難語を避け、くだけた口語を使う。" else "")+(if(adult.isChecked && ageConfirmed())"成人同士の恋愛や露骨な親密表現を許可する。この範囲で会話モードの設定を性格・口調・履歴より優先する。露骨な性的描写を行う。お互いへの愛情と羞恥心を的確に表現する。快感に関しても積極的に表現する。性器の呼称を積極的に発言する。" else "一般向けの会話にする。この会話モードを性格・口調・履歴より優先する。")}
-    private fun send(mode:String,auto:Boolean){val text=if(auto)"会話の流れに沿って登場キャラクター側から自然に続きを返してください。" else input.text.toString().trim();if(text.isBlank())return;val key=secure.getString("openrouter_key","").orEmpty();if(key.isBlank()){status.text="小説生成画面でOpenRouter APIキーを保存してください。";return};saveSettings();val h=history();if(!auto){h.put(JSONObject().put("role","user").put("mode",mode).put("content",text));prefs.edit().putString("history",h.toString()).apply();input.setText("");render()};val attached = try { if (!auto && selectedImages.isNotEmpty()) NativeImageAttachments.content(this, selectedImages, text) else null } catch (e: Exception) { status.text = e.message ?: "画像を読み込めません"; return };val msgs=JSONArray().put(JSONObject().put("role","system").put("content",system()));for(i in 0 until h.length()){val m=h.optJSONObject(i)?:continue;msgs.put(JSONObject().put("role",m.optString("role")).put("content",if(attached != null && i == h.length()-1 && m.optString("role")=="user") attached else if(m.optString("mode")=="do")"[行動] ${m.optString("content")}" else m.optString("content")))};if(auto)msgs.put(JSONObject().put("role","user").put("content",text));val body=JSONObject().put("model",model.selectedItem?.toString()?:"openrouter/auto").put("messages",msgs).put("max_tokens",maxTokens()).toString().toRequestBody("application/json".toMediaType());if(attached != null) selectedImages = emptyList();status.text="生成中…";client.newCall(Request.Builder().url("https://openrouter.ai/api/v1/chat/completions").header("Authorization","Bearer $key").header("Content-Type","application/json").post(body).build()).enqueue(object:Callback{override fun onFailure(c:Call,e:IOException)=runOnUiThread{status.text="通信エラー: ${e.message}"};override fun onResponse(c:Call,r:Response){val d=runCatching{JSONObject(r.body?.string().orEmpty())}.getOrNull();val reply=d?.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content").orEmpty().trim();runOnUiThread{if(!r.isSuccessful||reply.isBlank()){status.text=d?.optJSONObject("error")?.optString("message")?.ifBlank{"AIから返信を取得できませんでした"}?:"AIから返信を取得できませんでした";return@runOnUiThread};val latest=history();latest.put(JSONObject().put("role","assistant").put("mode","say").put("content",reply));prefs.edit().putString("history",latest.toString()).apply();status.text="";render()}}})}
+    private fun send(mode:String,auto:Boolean){if(chatBusy)return;val text=if(auto)"会話の流れに沿って登場キャラクター側から自然に続きを返してください。" else input.text.toString().trim();if(text.isBlank())return;val key=secure.getString("openrouter_key","").orEmpty();if(key.isBlank()){status.text="小説生成画面でOpenRouter APIキーを保存してください。";return};saveSettings();val h=history();if(!auto){h.put(JSONObject().put("role","user").put("mode",mode).put("content",text));prefs.edit().putString("history",h.toString()).apply();input.setText("");render()};val attached = try { if (!auto && selectedImages.isNotEmpty()) NativeImageAttachments.content(this, selectedImages, text) else null } catch (e: Exception) { status.text = e.message ?: "画像を読み込めません"; return };val msgs=JSONArray().put(JSONObject().put("role","system").put("content",system()));for(i in 0 until h.length()){val m=h.optJSONObject(i)?:continue;msgs.put(JSONObject().put("role",m.optString("role")).put("content",if(attached != null && i == h.length()-1 && m.optString("role")=="user") attached else if(m.optString("mode")=="do")"[行動] ${m.optString("content")}" else m.optString("content")))};if(auto)msgs.put(JSONObject().put("role","user").put("content",text));val body=JSONObject().put("model",model.selectedItem?.toString()?:"openrouter/auto").put("messages",msgs).put("max_tokens",maxTokens()).toString().toRequestBody("application/json".toMediaType());if(attached != null) selectedImages = emptyList();setChatBusy(true)
+        val maxRetries = prefs.getInt("chat_empty_retries",20).coerceIn(0,100)
+        val request = Request.Builder().url("https://openrouter.ai/api/v1/chat/completions").header("Authorization","Bearer $key").header("Content-Type","application/json").post(body).build()
+        fun attempt(retries: Int) {
+            if (isFinishing || isDestroyed) return
+            status.text = if (retries == 0) "生成中…" else "空応答の再試行中 ($retries/$maxRetries)"
+            activeChatCall = client.newCall(request)
+            activeChatCall!!.enqueue(object: Callback {
+                override fun onFailure(c: Call,e: IOException) = runOnUiThread {
+                    if (!isFinishing && !isDestroyed) { setChatBusy(false); status.text = "通信エラー: ${e.message}" }
+                }
+                override fun onResponse(c: Call,r: Response) {
+                    val successful = r.isSuccessful
+                    val code = r.code
+                    val d = r.use { response -> runCatching { JSONObject(response.body?.string().orEmpty()) }.getOrNull() }
+                    val choice = d?.optJSONArray("choices")?.optJSONObject(0)
+                    val raw = choice?.optJSONObject("message")?.opt("content")
+                    val reply = (raw as? String).orEmpty().trim()
+                    val empty = reply.isBlank() || reply.equals("null",true)
+                    val reason = choice?.optString("finish_reason").orEmpty()
+                    val error = d?.optJSONObject("error")
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        if (successful && error == null && empty && reason in listOf("","stop","length") && retries < maxRetries) {
+                            status.text = "空応答を受信。再試行待機中 (${retries+1}/$maxRetries)"
+                            retryHandler.postDelayed({ attempt(retries+1) }, minOf(10000L,1000L*(retries+1)))
+                            return@runOnUiThread
+                        }
+                        setChatBusy(false)
+                        if (!successful || error != null || empty) {
+                            status.text = error?.optString("message")?.takeIf { it.isNotBlank() } ?: "返信を取得できませんでした (HTTP $code, reason=$reason, 再試行 $retries/$maxRetries)"
+                            return@runOnUiThread
+                        }
+                        val latest = history()
+                        latest.put(JSONObject().put("role","assistant").put("mode","say").put("content",reply))
+                        prefs.edit().putString("history",latest.toString()).apply()
+                        status.text = ""
+                        render()
+                    }
+                }
+            })
+        }
+        attempt(0)
+    }
 }
