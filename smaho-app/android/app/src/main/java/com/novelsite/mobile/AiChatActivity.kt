@@ -163,14 +163,35 @@ class AiChatActivity : AppCompatActivity() {
     private fun system():String{val st=style.selectedItemPosition;return "ロールプレイ会話をする。${castPrompt()} ${lengthPrompt()} 説明役ではなく登場人物本人として自然な日本語で返答する。"+(if(st==1)"日常的で自然な口語を使う。" else if(st==2)"難語を避け、くだけた口語を使う。" else "")+(if(adult.isChecked && ageConfirmed())"成人同士の恋愛や露骨な親密表現を許可する。この範囲で会話モードの設定を性格・口調・履歴より優先する。露骨な性的描写を行う。お互いへの愛情と羞恥心を的確に表現する。快感に関しても積極的に表現する。性器の呼称を積極的に発言する。" else "一般向けの会話にする。この会話モードを性格・口調・履歴より優先する。")}
     private fun send(mode:String,auto:Boolean){if(chatBusy)return;val text=if(auto)"会話の流れに沿って登場キャラクター側から自然に続きを返してください。" else input.text.toString().trim();if(text.isBlank())return;val key=secure.getString("openrouter_key","").orEmpty();if(key.isBlank()){status.text="小説生成画面でOpenRouter APIキーを保存してください。";return};saveSettings();val h=history();if(!auto){h.put(JSONObject().put("role","user").put("mode",mode).put("content",text));prefs.edit().putString("history",h.toString()).apply();input.setText("");render()};val attached = try { if (!auto && selectedImages.isNotEmpty()) NativeImageAttachments.content(this, selectedImages, text) else null } catch (e: Exception) { status.text = e.message ?: "画像を読み込めません"; return };val msgs=JSONArray().put(JSONObject().put("role","system").put("content",system()));for(i in 0 until h.length()){val m=h.optJSONObject(i)?:continue;msgs.put(JSONObject().put("role",m.optString("role")).put("content",if(attached != null && i == h.length()-1 && m.optString("role")=="user") attached else if(m.optString("mode")=="do")"[行動] ${m.optString("content")}" else m.optString("content")))};if(auto)msgs.put(JSONObject().put("role","user").put("content",text));val body=JSONObject().put("model",model.selectedItem?.toString()?:"openrouter/auto").put("messages",msgs).put("max_tokens",maxTokens()).toString().toRequestBody("application/json".toMediaType());if(attached != null) selectedImages = emptyList();setChatBusy(true)
         val maxRetries = prefs.getInt("chat_empty_retries",20).coerceIn(0,100)
-        val request = Request.Builder().url("https://openrouter.ai/api/v1/chat/completions").header("Authorization","Bearer $key").header("Content-Type","application/json").post(body).build()
+        val generalMode = !adult.isChecked
+        val target = when(length.selectedItemPosition) { 0 -> 200; 2 -> 1000; else -> 500 }
+        val selectedModel = model.selectedItem?.toString() ?: "openrouter/auto"
+        val tokenLimit = maxTokens()
+        val accumulated = StringBuilder()
+        fun finishPartial(message: String) {
+            setChatBusy(false)
+            if (accumulated.isNotBlank()) {
+                val latest = history()
+                latest.put(JSONObject().put("role","assistant").put("mode","say").put("content",accumulated.toString()))
+                prefs.edit().putString("history",latest.toString()).apply()
+                render()
+            }
+            status.text = message
+        }
         fun attempt(retries: Int) {
             if (isFinishing || isDestroyed) return
             status.text = if (retries == 0) "生成中…" else "空応答の再試行中 ($retries/$maxRetries)"
+            val requestBody = if (accumulated.isEmpty()) body else {
+                val continued = JSONArray(msgs.toString())
+                continued.put(JSONObject().put("role","assistant").put("content",accumulated.toString()))
+                continued.put(JSONObject().put("role","user").put("content","一般向けの文章の続きを重複せず、残り${target-accumulated.length}文字以内で自然に完結してください。"))
+                JSONObject().put("model",selectedModel).put("messages",continued).put("max_tokens",tokenLimit).toString().toRequestBody("application/json".toMediaType())
+            }
+            val request = Request.Builder().url("https://openrouter.ai/api/v1/chat/completions").header("Authorization","Bearer $key").header("Content-Type","application/json").post(requestBody).build()
             activeChatCall = client.newCall(request)
             activeChatCall!!.enqueue(object: Callback {
                 override fun onFailure(c: Call,e: IOException) = runOnUiThread {
-                    if (!isFinishing && !isDestroyed) { setChatBusy(false); status.text = "通信エラー: ${e.message}" }
+                    if (!isFinishing && !isDestroyed) { finishPartial("通信エラー: ${e.message}") }
                 }
                 override fun onResponse(c: Call,r: Response) {
                     val successful = r.isSuccessful
@@ -189,16 +210,21 @@ class AiChatActivity : AppCompatActivity() {
                             retryHandler.postDelayed({ attempt(retries+1) }, minOf(10000L,1000L*(retries+1)))
                             return@runOnUiThread
                         }
-                        setChatBusy(false)
                         if (!successful || error != null || empty) {
-                            status.text = error?.optString("message")?.takeIf { it.isNotBlank() } ?: "返信を取得できませんでした (HTTP $code, reason=$reason, 再試行 $retries/$maxRetries)"
+                            finishPartial(error?.optString("message")?.takeIf { it.isNotBlank() } ?: "返信を取得できませんでした (HTTP $code, reason=$reason, 再試行 $retries/$maxRetries)")
                             return@runOnUiThread
                         }
-                        val latest = history()
-                        latest.put(JSONObject().put("role","assistant").put("mode","say").put("content",reply))
-                        prefs.edit().putString("history",latest.toString()).apply()
-                        status.text = ""
-                        render()
+                        if (generalMode) {
+                            accumulated.append(reply.take((target-accumulated.length).coerceAtLeast(0)))
+                            val nativeReason = choice?.optString("native_finish_reason").orEmpty().lowercase()
+                            val tokenStop = reason == "length" && nativeReason in listOf("", "length", "max_tokens", "max_output_tokens")
+                            if (!adult.isChecked && tokenStop && accumulated.length < target && retries < maxRetries) {
+                                status.text = "続きの生成中 (${accumulated.length}/$target 文字)"
+                                retryHandler.postDelayed({ if (!adult.isChecked) attempt(retries+1) else finishPartial("会話モードが変更されたため停止") }, 1000L)
+                                return@runOnUiThread
+                            }
+                        } else accumulated.append(reply)
+                        finishPartial(if (reason == "length" && generalMode && accumulated.length < target) "途中終了: ${accumulated.length}/$target 文字" else "")
                     }
                 }
             })
