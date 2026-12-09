@@ -213,16 +213,6 @@ class AiChatActivity : AppCompatActivity() {
                         if (!successful || error != null || empty) {
                             finishPartial(error?.optString("message")?.takeIf { it.isNotBlank() } ?: "返信を取得できませんでした (HTTP $code, reason=$reason, 再試行 $retries/$maxRetries)")
                             return@runOnUiThread
-                        }
-                        if (generalMode) {
-                            accumulated.append(reply.take((target-accumulated.length).coerceAtLeast(0)))
-                            val nativeReason = choice?.optString("native_finish_reason").orEmpty().lowercase()
-                            val tokenStop = reason == "length" && nativeReason in listOf("", "length", "max_tokens", "max_output_tokens")
-                            if (!adult.isChecked && tokenStop && accumulated.length < target && retries < maxRetries) {
-                                status.text = "続きの生成中 (${accumulated.length}/$target 文字)"
-                                retryHandler.postDelayed({ if (!adult.isChecked) attempt(retries+1) else finishPartial("会話モードが変更されたため停止") }, 1000L)
-                                return@runOnUiThread
-                            }
                         } else accumulated.append(reply)
                         finishPartial(if (reason == "length" && generalMode && accumulated.length < target) "途中終了: ${accumulated.length}/$target 文字" else "")
                     }
