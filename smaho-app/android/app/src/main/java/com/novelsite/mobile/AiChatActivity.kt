@@ -105,7 +105,7 @@ class AiChatActivity : AppCompatActivity() {
         template.adapter=ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, listOf("標準","クール","元気・明るい","優しい・穏やか","ツンデレ","無口・寡黙","お姉さん・お兄さん","自由記述テンプレート")); template.setSelection(prefs.getInt("template",0).coerceIn(0,7))
         refreshSavedCharacters()
         val retryButton = Button(this).apply {
-            fun refreshLabel() { text = "空応答の再試行回数: ${prefs.getInt(\"chat_empty_retries\",20)}回" }
+            fun refreshLabel() { text = "空応答の再試行回数: ${prefs.getInt("chat_empty_retries",20)}回" }
             refreshLabel()
             setOnClickListener {
                 val field = EditText(this@AiChatActivity).apply { inputType = android.text.InputType.TYPE_CLASS_NUMBER; setText(prefs.getInt("chat_empty_retries",20).toString()) }
